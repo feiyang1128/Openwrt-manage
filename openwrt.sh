@@ -74,7 +74,19 @@ get_latest_version() {
     local response
     local latest_version
     
-    response=$(curl -s --connect-timeout 15 "$api_url")
+    # 尝试使用代理访问 GitHub API
+    if [ -n "$GITHUB_PROXY" ]; then
+        # 使用代理（gh-proxy 支持 API 代理）
+        local proxy_api_url="${GITHUB_PROXY}${api_url}"
+        echo -e "${YELLOW}尝试通过代理获取版本信息...${NC}" >&2
+        response=$(curl -s --connect-timeout 15 "$proxy_api_url" 2>/dev/null)
+    fi
+    
+    # 如果代理获取失败，尝试直接访问
+    if [ -z "$response" ] || [ "$response" = "null" ]; then
+        echo -e "${YELLOW}尝试直接访问 GitHub API...${NC}" >&2
+        response=$(curl -s --connect-timeout 15 "$api_url")
+    fi
     
     # 检查 curl 是否成功
     if [ $? -ne 0 ]; then
@@ -195,19 +207,35 @@ install_openclash() {
         echo -e "${YELLOW}当前系统架构：$architecture${NC}"
         
         echo -e "${YELLOW}正在下载 OpenClash 内核文件...${NC}"
-        kernel_url="${GITHUB_PROXY}https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-${architecture}.tar.gz"
+        # 修正代理链接格式
+        local raw_kernel_url="https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-${architecture}.tar.gz"
+        if [ -n "$GITHUB_PROXY" ]; then
+            kernel_url="${GITHUB_PROXY}${raw_kernel_url}"
+        else
+            kernel_url="$raw_kernel_url"
+        fi
+        
+        echo -e "${YELLOW}内核下载链接：$kernel_url${NC}"
         
         # 创建核心目录
         mkdir -p /etc/openclash/core/
         
         if wget -O "$TMP_DIR/clash-linux-$architecture.tar.gz" "$kernel_url"; then
-            # 解压并移动内核
+            echo -e "${GREEN}内核下载成功，正在解压...${NC}"
+            # 解压内核
             tar -xzvf "$TMP_DIR/clash-linux-$architecture.tar.gz" -C /etc/openclash/core/
-            mv /etc/openclash/core/clash /etc/openclash/core/clash_meta 2>/dev/null
-            chmod +x /etc/openclash/core/clash_meta 2>/dev/null
-            echo -e "${GREEN}OpenClash 内核安装完成。${NC}"
+            # 查找解压后的 clash 可执行文件并命名为 clash_meta
+            local clash_bin=$(find /etc/openclash/core/ -name "clash" -type f 2>/dev/null | head -n1)
+            if [ -n "$clash_bin" ]; then
+                mv "$clash_bin" /etc/openclash/core/clash_meta
+                chmod +x /etc/openclash/core/clash_meta
+                echo -e "${GREEN}OpenClash 内核安装完成。${NC}"
+            else
+                echo -e "${YELLOW}未找到 clash 可执行文件，可能需要手动检查。${NC}"
+            fi
         else
             echo -e "${YELLOW}内核下载失败，您可能需要手动安装内核。${NC}"
+            echo -e "${YELLOW}手动下载链接：$raw_kernel_url${NC}"
         fi
     else
         echo -e "${RED}OpenClash 安装失败！${NC}"
