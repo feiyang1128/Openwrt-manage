@@ -9,4 +9,4 @@
 在你的路由器上，通过以下命令直接安装并执行管理脚本：
 
 ```bash
-sh -c "$(curl -sL https://sh.feiyang.gq/openwrt.sh)"
+sh -c "$(wget -qO- https://sh.feiyang.gq/openwrt.sh 2>/dev/null || curl -sL https://sh.feiyang.gq/openwrt.sh)"
