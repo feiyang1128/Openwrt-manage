@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # ====== 可配置区域 ======
-REMOTE_SCRIPT_URL="https://sh.feiyang.gq/openwrt.sh"
+REMOTE_SCRIPT_URL="https://sh.feiyangs.cn/openwrt.sh"
 REMOTE_SCRIPT_FALLBACK_URL="https://raw.githubusercontent.com/feiyang1128/sh-manage/main/openwrt.sh"
 LOCAL_SCRIPT_PATH="/root/opt.sh"
 GITHUB_PROXY="https://gh-proxy.org/"
@@ -215,6 +215,17 @@ read_input() {
     IFS= read -r "$var_name"
 }
 
+ensure_interactive_input() {
+    if [ ! -t 0 ] && [ -r /dev/tty ]; then
+        exec </dev/tty
+    fi
+
+    if [ ! -t 0 ]; then
+        error "当前不是交互式终端，无法显示菜单。请执行：sh $LOCAL_SCRIPT_PATH"
+        exit 1
+    fi
+}
+
 create_tmp_dir() {
     mkdir -p "$TMP_DIR"
     info "使用临时文件夹：$TMP_DIR"
@@ -238,7 +249,11 @@ get_script() {
     }
     chmod +x "$LOCAL_SCRIPT_PATH" 2>/dev/null || true
     success "脚本安装/更新成功！"
-    sh "$LOCAL_SCRIPT_PATH"
+    if [ -r /dev/tty ]; then
+        sh "$LOCAL_SCRIPT_PATH" </dev/tty
+    else
+        sh "$LOCAL_SCRIPT_PATH"
+    fi
     exit $?
 }
 
@@ -615,6 +630,8 @@ uninstall_docker() {
 }
 
 show_menu() {
+    ensure_interactive_input
+
     while true; do
         detect_pkg_manager || exit 1
         printf "%b\n" "${YELLOW}=================================================${NC}"
@@ -638,7 +655,10 @@ show_menu() {
         printf "%s\n" "0. 退出"
         printf "%b\n" "${YELLOW}=================================================${NC}"
 
-        read_input "请输入选项 [0-13]: " choice
+        if ! read_input "请输入选项 [0-13]: " choice; then
+            error "未读取到输入，退出脚本。"
+            exit 1
+        fi
 
         case "$choice" in
             1) update_feeds ;;
@@ -658,7 +678,10 @@ show_menu() {
             *) error "无效选项，请重新输入。" ;;
         esac
 
-        read_input "任务已完成，是否继续操作？(任意键继续，N/n 退出脚本): " exit_choice
+        if ! read_input "任务已完成，是否继续操作？(任意键继续，N/n 退出脚本): " exit_choice; then
+            error "未读取到输入，退出脚本。"
+            exit 1
+        fi
         case "$exit_choice" in
             N|n)
                 success "退出脚本"
