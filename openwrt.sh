@@ -1,47 +1,193 @@
 #!/bin/sh
 
 # ====== 可配置区域 ======
-# ====== 脚本配置 =======
 REMOTE_SCRIPT_URL="https://sh.feiyang.gq/openwrt.sh"
 LOCAL_SCRIPT_PATH="/root/opt.sh"
-GITHUB_PROXY="https://gh-proxy.org/"  # 更换更稳定的代理
+GITHUB_PROXY="https://gh-proxy.org/"
 TMP_DIR="/tmp/install_tmp"
-# ====== 软件配置 =====
 ISTORE_URL="https://istore.linkease.com/repo/all/store/"
 
 # ====== 颜色定义 ======
-GREEN='\033[0;32m'   # 成功
-RED='\033[0;31m'     # 失败
-YELLOW='\033[0;33m'  # 警告/进行中
-NC='\033[0m'         # 默认颜色
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+NC='\033[0m'
 
-# ====== 公共函数 ======
-# ======安装/更新远程脚本并保存到本地 ======
-get_script() {
-    echo -e "${YELLOW}安装/更新脚本中..."
-    wget -qO "$LOCAL_SCRIPT_PATH" "$REMOTE_SCRIPT_URL" || { echo -e "${RED}脚本安装/更新失败！"; exit 1; }
-    echo -e "${GREEN}脚本安装/更新成功！${NC}"
-    # 重新执行脚本并退出
-    bash "$0" && exit 0
+PKG_MANAGER=""
+
+info() {
+    printf "%b\n" "${YELLOW}$*${NC}"
 }
 
-# 删除脚本文件并清理相关文件
-delete_script() {
-    echo -e "${YELLOW}确定要删除脚本文件吗？(y/n)${NC}"
-    read -p "请输入 (y/n): " confirmation
-    if [[ "$confirmation" == "y" || "$confirmation" == "Y" ]]; then
-        echo -e "${YELLOW}正在删除脚本文件...${NC}"
-        if [ -f "$LOCAL_SCRIPT_PATH" ]; then
-            rm -f "$LOCAL_SCRIPT_PATH" && echo -e "${GREEN}脚本文件已删除。${NC}"&& exit 0 || echo -e "${RED}脚本删除失败！${NC}"
-        else
-            echo -e "${RED}脚本文件不存在，无法删除！${NC}"
-        fi
+success() {
+    printf "%b\n" "${GREEN}$*${NC}"
+}
+
+error() {
+    printf "%b\n" "${RED}$*${NC}" >&2
+}
+
+detect_pkg_manager() {
+    if [ -n "$PKG_MANAGER" ]; then
+        return 0
+    fi
+
+    if command -v apk >/dev/null 2>&1; then
+        PKG_MANAGER="apk"
+    elif command -v opkg >/dev/null 2>&1; then
+        PKG_MANAGER="opkg"
     else
-        echo -e "${GREEN}取消删除操作。${NC}"
+        error "未找到 apk 或 opkg，无法管理软件包。"
+        return 1
     fi
 }
 
-# 获取系统架构类型并返回 amd64 或 arm64
+pkg_update() {
+    detect_pkg_manager || return 1
+
+    case "$PKG_MANAGER" in
+        apk) apk update ;;
+        opkg) opkg update ;;
+    esac
+}
+
+pkg_install() {
+    detect_pkg_manager || return 1
+
+    case "$PKG_MANAGER" in
+        apk) apk add "$@" ;;
+        opkg) opkg install "$@" ;;
+    esac
+}
+
+pkg_install_file() {
+    file_path="$1"
+    detect_pkg_manager || return 1
+
+    case "$PKG_MANAGER" in
+        apk)
+            case "$file_path" in
+                *.apk) ;;
+                *)
+                    error "当前系统使用 apk，不能直接安装非 .apk 包：$file_path"
+                    return 1
+                    ;;
+            esac
+            apk add --allow-untrusted "$file_path"
+            ;;
+        opkg)
+            case "$file_path" in
+                *.ipk) ;;
+                *)
+                    error "当前系统使用 opkg，不能直接安装非 .ipk 包：$file_path"
+                    return 1
+                    ;;
+            esac
+            opkg install "$file_path" || opkg install --force-depends "$file_path"
+            ;;
+    esac
+}
+
+pkg_remove() {
+    detect_pkg_manager || return 1
+
+    case "$PKG_MANAGER" in
+        apk) apk del "$@" ;;
+        opkg) opkg remove "$@" ;;
+    esac
+}
+
+download_file() {
+    url="$1"
+    output="$2"
+
+    if command -v wget >/dev/null 2>&1; then
+        wget -O "$output" "$url"
+    elif command -v curl >/dev/null 2>&1; then
+        curl -fL -o "$output" "$url"
+    else
+        error "未找到 wget 或 curl，无法下载文件。"
+        return 1
+    fi
+}
+
+download_text() {
+    url="$1"
+
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsL --connect-timeout 15 "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- "$url"
+    else
+        error "未找到 wget 或 curl，无法请求网络。"
+        return 1
+    fi
+}
+
+proxy_url() {
+    url="$1"
+
+    if [ -n "$GITHUB_PROXY" ]; then
+        printf "%s%s\n" "$GITHUB_PROXY" "$url"
+    else
+        printf "%s\n" "$url"
+    fi
+}
+
+read_input() {
+    prompt="$1"
+    var_name="$2"
+    printf "%s" "$prompt"
+    IFS= read -r "$var_name"
+}
+
+create_tmp_dir() {
+    mkdir -p "$TMP_DIR"
+    info "使用临时文件夹：$TMP_DIR"
+}
+
+cleanup_tmp_dir() {
+    if [ -d "$TMP_DIR" ]; then
+        info "清理临时文件夹：$TMP_DIR"
+        rm -rf "$TMP_DIR"
+    fi
+}
+
+trap 'cleanup_tmp_dir' EXIT
+trap 'exit 1' INT TERM
+
+get_script() {
+    info "安装/更新脚本中..."
+    download_file "$REMOTE_SCRIPT_URL" "$LOCAL_SCRIPT_PATH" || {
+        error "脚本安装/更新失败！"
+        exit 1
+    }
+    chmod +x "$LOCAL_SCRIPT_PATH" 2>/dev/null || true
+    success "脚本安装/更新成功！"
+    sh "$LOCAL_SCRIPT_PATH"
+    exit $?
+}
+
+delete_script() {
+    info "确定要删除脚本文件吗？(y/n)"
+    read_input "请输入 (y/n): " confirmation
+
+    case "$confirmation" in
+        y|Y)
+            info "正在删除脚本文件..."
+            if [ -f "$LOCAL_SCRIPT_PATH" ]; then
+                rm -f "$LOCAL_SCRIPT_PATH" && success "脚本文件已删除。" && exit 0
+                error "脚本删除失败！"
+            else
+                error "脚本文件不存在，无法删除！"
+            fi
+            ;;
+        *)
+            success "取消删除操作。"
+            ;;
+    esac
+}
+
 get_architecture() {
     arch=$(uname -m)
     if [ "$arch" = "aarch64" ]; then
@@ -52,324 +198,346 @@ get_architecture() {
         echo "未知架构：$arch"
     fi
 }
-# 获取 GitHub 项目最新版本号
-get_latest_version() {
-    local repo=$1
-    local add_v=$2  # 第二个参数，用于控制是否加上 'v'
 
-    # 检查 jq 是否已安装，如果没有安装，则安装
-    if ! command -v jq &>/dev/null; then
-        echo -e "${YELLOW}未检测到 jq，正在安装 jq...${NC}" >&2
-        opkg update && opkg install jq || { 
-            echo -e "${RED}jq 安装失败！${NC}" >&2
-            return 1
-        }
-        echo -e "${GREEN}jq 安装成功！${NC}" >&2
+ensure_jq() {
+    if command -v jq >/dev/null 2>&1; then
+        return 0
     fi
-    
-    echo -e "${YELLOW}正在获取 GitHub 项目 '$repo' 的最新版本号...${NC}" >&2
-    
-    # 调用 GitHub API 获取最新版本信息（添加错误处理）
-    local api_url="https://api.github.com/repos/$repo/releases"
-    local response
-    local latest_version
-    
-    # 尝试使用代理访问 GitHub API
+
+    info "未检测到 jq，正在安装 jq..." >&2
+    pkg_update >/dev/null 2>&1
+    pkg_install jq || {
+        error "jq 安装失败！"
+        return 1
+    }
+    success "jq 安装成功！" >&2
+}
+
+get_latest_version() {
+    repo="$1"
+    add_v="$2"
+
+    ensure_jq || return 1
+
+    api_url="https://api.github.com/repos/$repo/releases"
+    response=""
+
+    info "正在获取 GitHub 项目 '$repo' 的最新版本号..." >&2
+
     if [ -n "$GITHUB_PROXY" ]; then
-        # 使用代理（gh-proxy 支持 API 代理）
-        local proxy_api_url="${GITHUB_PROXY}${api_url}"
-        echo -e "${YELLOW}尝试通过代理获取版本信息...${NC}" >&2
-        response=$(curl -s --connect-timeout 15 "$proxy_api_url" 2>/dev/null)
+        proxy_api_url=$(proxy_url "$api_url")
+        info "尝试通过代理获取版本信息..." >&2
+        response=$(download_text "$proxy_api_url" 2>/dev/null || true)
     fi
-    
-    # 如果代理获取失败，尝试直接访问
+
     if [ -z "$response" ] || [ "$response" = "null" ]; then
-        echo -e "${YELLOW}尝试直接访问 GitHub API...${NC}" >&2
-        response=$(curl -s --connect-timeout 15 "$api_url")
+        info "尝试直接访问 GitHub API..." >&2
+        response=$(download_text "$api_url" 2>/dev/null || true)
     fi
-    
-    # 检查 curl 是否成功
-    if [ $? -ne 0 ]; then
-        echo -e "${RED}网络请求失败！${NC}" >&2
-        return 1
-    fi
-    
-    # 检查响应是否为空
+
     if [ -z "$response" ]; then
-        echo -e "${RED}API 返回空响应！${NC}" >&2
+        error "API 返回空响应！"
         return 1
     fi
-    
-    # 检查是否是错误消息
+
     if echo "$response" | jq -e 'type == "object" and has("message")' >/dev/null 2>&1; then
-        local error_msg=$(echo "$response" | jq -r '.message')
-        echo -e "${RED}GitHub API 错误: $error_msg${NC}" >&2
+        error_msg=$(echo "$response" | jq -r '.message')
+        error "GitHub API 错误: $error_msg"
         return 1
     fi
-    
-    # 提取版本号
+
     latest_version=$(echo "$response" | jq -r '.[0].tag_name // "null"')
-    
-    if [ "$latest_version" != "null" ] && [ -n "$latest_version" ]; then
-        # 如果需要添加 'v'，并且版本号不以 'v' 开头，则添加
-        if [ "$add_v" == "true" ] && [[ "$latest_version" != v* ]]; then
-            latest_version="v$latest_version"
-        # 如果不需要 'v'，并且版本号以 'v' 开头，则去掉 'v'
-        elif [ "$add_v" == "false" ] && [[ "$latest_version" == v* ]]; then
-            latest_version="${latest_version#v}"
-        fi
-        echo -e "${GREEN}最新版本号：$latest_version${NC}" >&2
-        echo "$latest_version"  # 关键：返回处理好的版本号
-    else
-        echo -e "${RED}获取最新版本失败！未找到有效的版本号${NC}" >&2
-        echo -e "${YELLOW}API 响应:${NC}" >&2
-        echo "$response" | head -20 >&2  # 显示前20行响应用于调试
+
+    if [ "$latest_version" = "null" ] || [ -z "$latest_version" ]; then
+        error "获取最新版本失败！未找到有效的版本号。"
+        info "API 响应前 20 行：" >&2
+        echo "$response" | head -20 >&2
         return 1
     fi
+
+    case "$add_v:$latest_version" in
+        true:v*) ;;
+        true:*) latest_version="v$latest_version" ;;
+        false:v*) latest_version=${latest_version#v} ;;
+    esac
+
+    success "最新版本号：$latest_version" >&2
+    echo "$latest_version"
+}
+
+get_release_asset_url() {
+    repo="$1"
+    pattern="$2"
+
+    ensure_jq || return 1
+
+    api_url="https://api.github.com/repos/$repo/releases/latest"
+    response=""
+
+    if [ -n "$GITHUB_PROXY" ]; then
+        proxy_api_url=$(proxy_url "$api_url")
+        response=$(download_text "$proxy_api_url" 2>/dev/null || true)
+    fi
+
+    if [ -z "$response" ] || [ "$response" = "null" ]; then
+        response=$(download_text "$api_url" 2>/dev/null || true)
+    fi
+
+    if [ -z "$response" ]; then
+        return 1
+    fi
+
+    echo "$response" | jq -r --arg pattern "$pattern" '
+        .assets[]
+        | select(.name | test($pattern))
+        | .browser_download_url
+    ' | head -n1
 }
 
 update_feeds() {
-    echo -e "${YELLOW}正在更新软件源...${NC}"
-    opkg update && echo -e "${GREEN}软件源更新完成。${NC}" || echo -e "${RED}更新失败！${NC}"
+    info "正在更新软件源..."
+    pkg_update && success "软件源更新完成。" || error "更新失败！"
 }
 
-create_tmp_dir() {
-    mkdir -p "$TMP_DIR"
-    echo -e "${YELLOW}使用临时文件夹：$TMP_DIR${NC}"
-}
-
-cleanup_tmp_dir() {
-    if [ -d "$TMP_DIR" ]; then
-        echo -e "${YELLOW}清理临时文件夹：$TMP_DIR${NC}"
-        rm -rf "$TMP_DIR"
-    fi
-}
-
-# 捕获退出信号
-trap 'if [ "$$" = "$BASHPID" ]; then cleanup_tmp_dir; echo -e "\n${RED}脚本已退出${NC}\n"; fi' EXIT
-trap 'exit 1' INT TER
-
-# ====== 安装 OpenClash 函数 ======
 install_openclash() {
+    detect_pkg_manager || return 1
     create_tmp_dir
-    echo -e "${YELLOW}正在获取 OpenClash 最新版本号...${NC}"
-    
-    # 获取最新版本（添加重试机制）
-    local retry_count=0
-    local max_retries=50
-    local latest_version=""
-    
-    while [ $retry_count -lt $max_retries ] && [ -z "$latest_version" ]; do
+    info "正在获取 OpenClash 最新版本号..."
+
+    retry_count=0
+    max_retries=5
+    latest_version=""
+
+    while [ "$retry_count" -lt "$max_retries" ] && [ -z "$latest_version" ]; do
         latest_version=$(get_latest_version "vernesong/OpenClash" "false")
-        if [ $? -ne 0 ] || [ -z "$latest_version" ]; then
+        if [ -z "$latest_version" ]; then
             retry_count=$((retry_count + 1))
-            echo -e "${YELLOW}获取版本失败，第 $retry_count 次重试...${NC}"
+            info "获取版本失败，第 $retry_count 次重试..."
             sleep 2
         fi
     done
-    
+
     if [ -z "$latest_version" ]; then
-        echo -e "${RED}无法获取 OpenClash 版本号，使用默认版本 v0.47.028${NC}"
+        error "无法获取 OpenClash 版本号，使用默认版本 v0.47.028"
         latest_version="0.47.028"
     fi
 
-    echo -e "${GREEN}准备安装 OpenClash，版本：v$latest_version${NC}"
-    
-    # 准备下载链接
-    ipk_url="https://github.com/vernesong/OpenClash/releases/download/v${latest_version}/luci-app-openclash_${latest_version}_all.ipk"
-    wget_url="$ipk_url"
-    [ -n "$GITHUB_PROXY" ] && wget_url="${GITHUB_PROXY}${ipk_url#https://}"
+    success "准备安装 OpenClash，版本：v$latest_version"
 
-    echo -e "${YELLOW}开始下载 OpenClash...${NC}"
-    echo -e "${YELLOW}下载链接：$wget_url${NC}"
-    
-    if wget -O "$TMP_DIR/luci-app-openclash.ipk" "$wget_url"; then
-        echo -e "${GREEN}下载成功！${NC}"
-    else
-        echo -e "${RED}下载失败！尝试直接下载...${NC}"
-        # 尝试不使用代理下载
-        if wget -O "$TMP_DIR/luci-app-openclash.ipk" "$ipk_url"; then
-            echo -e "${GREEN}直接下载成功！${NC}"
-        else
-            echo -e "${RED}所有下载方式都失败！${NC}"
-            echo -e "${YELLOW}请手动下载并安装：$ipk_url${NC}"
-            return 1
-        fi
+    case "$PKG_MANAGER" in
+        apk)
+            package_pattern="luci-app-openclash_.*_all\\.apk$"
+            package_file="$TMP_DIR/luci-app-openclash.apk"
+            ;;
+        *)
+            package_pattern="luci-app-openclash_.*_all\\.ipk$"
+            package_file="$TMP_DIR/luci-app-openclash.ipk"
+            ;;
+    esac
+
+    package_url=$(get_release_asset_url "vernesong/OpenClash" "$package_pattern")
+    if [ -z "$package_url" ] && [ "$PKG_MANAGER" = "opkg" ]; then
+        package_url="https://github.com/vernesong/OpenClash/releases/download/v${latest_version}/luci-app-openclash_${latest_version}_all.ipk"
     fi
 
-    # 安装 OpenClash
-    echo -e "${YELLOW}安装 OpenClash...${NC}"
-    if opkg install "$TMP_DIR/luci-app-openclash.ipk" || opkg install --force-depends "$TMP_DIR/luci-app-openclash.ipk"; then
-        echo -e "${GREEN}OpenClash 安装完成。${NC}"
-        
-        # 安装内核
-        architecture=$(get_architecture)
-        echo -e "${YELLOW}当前系统架构：$architecture${NC}"
-        
-        echo -e "${YELLOW}正在下载 OpenClash 内核文件...${NC}"
-        # 修正代理链接格式
-        local raw_kernel_url="https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-${architecture}.tar.gz"
-        if [ -n "$GITHUB_PROXY" ]; then
-            kernel_url="${GITHUB_PROXY}${raw_kernel_url}"
+    if [ -z "$package_url" ]; then
+        error "未找到适合 $PKG_MANAGER 的 OpenClash 安装包。"
+        info "如果上游仅发布 .ipk，apk 系统需要等待 .apk 包或手动转换/编译。"
+        return 1
+    fi
+
+    wget_url=$(proxy_url "$package_url")
+
+    info "开始下载 OpenClash..."
+    info "下载链接：$wget_url"
+
+    if ! download_file "$wget_url" "$package_file"; then
+        error "代理下载失败，尝试直接下载..."
+        download_file "$package_url" "$package_file" || {
+            error "所有下载方式都失败！"
+            info "请手动下载并安装：$package_url"
+            return 1
+        }
+    fi
+
+    info "安装 OpenClash..."
+    pkg_install_file "$package_file" || {
+        error "OpenClash 安装失败！"
+        return 1
+    }
+    success "OpenClash 安装完成。"
+
+    architecture=$(get_architecture)
+    info "当前系统架构：$architecture"
+    info "正在下载 OpenClash 内核文件..."
+
+    raw_kernel_url="https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-${architecture}.tar.gz"
+    kernel_url=$(proxy_url "$raw_kernel_url")
+    info "内核下载链接：$kernel_url"
+
+    mkdir -p /etc/openclash/core/
+
+    if download_file "$kernel_url" "$TMP_DIR/clash-linux-$architecture.tar.gz"; then
+        success "内核下载成功，正在解压..."
+        tar -xzvf "$TMP_DIR/clash-linux-$architecture.tar.gz" -C /etc/openclash/core/
+        clash_bin=$(find /etc/openclash/core/ -name "clash" -type f 2>/dev/null | head -n1)
+        if [ -n "$clash_bin" ]; then
+            mv "$clash_bin" /etc/openclash/core/clash_meta
+            chmod +x /etc/openclash/core/clash_meta
+            success "OpenClash 内核安装完成。"
         else
-            kernel_url="$raw_kernel_url"
-        fi
-        
-        echo -e "${YELLOW}内核下载链接：$kernel_url${NC}"
-        
-        # 创建核心目录
-        mkdir -p /etc/openclash/core/
-        
-        if wget -O "$TMP_DIR/clash-linux-$architecture.tar.gz" "$kernel_url"; then
-            echo -e "${GREEN}内核下载成功，正在解压...${NC}"
-            # 解压内核
-            tar -xzvf "$TMP_DIR/clash-linux-$architecture.tar.gz" -C /etc/openclash/core/
-            # 查找解压后的 clash 可执行文件并命名为 clash_meta
-            local clash_bin=$(find /etc/openclash/core/ -name "clash" -type f 2>/dev/null | head -n1)
-            if [ -n "$clash_bin" ]; then
-                mv "$clash_bin" /etc/openclash/core/clash_meta
-                chmod +x /etc/openclash/core/clash_meta
-                echo -e "${GREEN}OpenClash 内核安装完成。${NC}"
-            else
-                echo -e "${YELLOW}未找到 clash 可执行文件，可能需要手动检查。${NC}"
-            fi
-        else
-            echo -e "${YELLOW}内核下载失败，您可能需要手动安装内核。${NC}"
-            echo -e "${YELLOW}手动下载链接：$raw_kernel_url${NC}"
+            info "未找到 clash 可执行文件，可能需要手动检查。"
         fi
     else
-        echo -e "${RED}OpenClash 安装失败！${NC}"
-        return 1
+        info "内核下载失败，您可能需要手动安装内核。"
+        info "手动下载链接：$raw_kernel_url"
     fi
 }
 
 uninstall_openclash() {
-    echo -e "${YELLOW}正在卸载 OpenClash...${NC}"
-    opkg remove luci-app-openclash
+    detect_pkg_manager || return 1
+    info "正在卸载 OpenClash..."
+    pkg_remove luci-app-openclash
     rm -rf "/etc/openclash/"
-    echo -e "${GREEN}OpenClash 卸载完成。${NC}"
+    success "OpenClash 卸载完成。"
 }
 
-#=======安装 openclash 必备组件====
 install_beforeopenclash() {
-     echo -e "${YELLOW}正在安装 openclash 必备组件...${NC}"
-     opkg install bash iptables dnsmasq-full curl ca-bundle ipset ip-full iptables-mod-tproxy iptables-mod-extra ruby ruby-yaml kmod-tun kmod-inet-diag unzip luci-compat luci luci-base
-     echo -e "${GREEN}openclash 必备组件 安装完成。${NC}"
+    detect_pkg_manager || return 1
+    info "正在安装 OpenClash 必备组件..."
+    pkg_install bash iptables dnsmasq-full curl ca-bundle ipset ip-full iptables-mod-tproxy iptables-mod-extra ruby ruby-yaml kmod-tun kmod-inet-diag unzip luci-compat luci luci-base jq
+    success "OpenClash 必备组件安装完成。"
 }
 
-#=======卸载 openclash 必备组件====
 uninstall_beforeopenclash() {
-    echo -e "${YELLOW}正在卸载 openclash 必备组件...${NC}"
-    opkg remove bash iptables dnsmasq-full curl ca-bundle ipset ip-full iptables-mod-tproxy iptables-mod-extra ruby ruby-yaml kmod-tun kmod-inet-diag unzip luci-compat luci luci-base
-    echo -e "${GREEN}openclash 必备组件 卸载完成。${NC}"
+    info "为避免误删 LuCI、dnsmasq、curl 等系统关键组件，此菜单不会自动卸载 OpenClash 依赖。"
+    info "如确需卸载，请在确认影响后手动执行对应的 apk del 或 opkg remove。"
 }
 
-# ====== 安装 iStore ======
 install_istore() {
+    detect_pkg_manager || return 1
     create_tmp_dir
-    echo -e "${YELLOW}正在获取 iStore 最新版本信息...${NC}"
-    files=$(curl -s "${ISTORE_URL}" | grep -o 'href="[^"]*\.ipk"' | cut -d '"' -f2)
+    info "正在获取 iStore 最新版本信息..."
 
+    if [ "$PKG_MANAGER" = "apk" ]; then
+        error "iStore 当前源提供的是 .ipk 包，apk 系统不能直接安装。"
+        info "请等待 iStore 提供 .apk 源，或在 opkg 固件上使用该功能。"
+        return 1
+    fi
+
+    files=$(download_text "$ISTORE_URL" | grep -o 'href="[^"]*\.ipk"' | cut -d '"' -f2)
     taskd=$(echo "$files" | grep 'taskd' | sort -V | tail -n1)
     xterm=$(echo "$files" | grep 'luci-lib-xterm' | sort -V | tail -n1)
     libtaskd=$(echo "$files" | grep 'luci-lib-taskd' | sort -V | tail -n1)
     appstore=$(echo "$files" | grep 'luci-app-store' | sort -V | tail -n1)
 
-    echo -e "${YELLOW}下载并安装 iStore 所需的 4 个组件...${NC}"
-    
+    if [ -z "$taskd" ] || [ -z "$xterm" ] || [ -z "$libtaskd" ] || [ -z "$appstore" ]; then
+        error "未能解析 iStore 所需组件，请检查网络或 iStore 源。"
+        return 1
+    fi
+
+    info "下载并安装 iStore 所需的 4 个组件..."
+
     for pkg in $taskd $xterm $libtaskd $appstore; do
         url="${ISTORE_URL}${pkg}"
-        filename="$TMP_DIR/$(basename $pkg)"
-        echo -e "${YELLOW}下载：$url${NC}"
-        
-        if wget -O "$filename" "$url"; then
-            echo -e "${YELLOW}安装 $pkg...${NC}"
-            opkg install "$filename" || opkg install --force-depends "$filename" || { 
-                echo -e "${RED}安装 $pkg 失败！${NC}"
-                return 1
-            }
-        else
-            echo -e "${RED}下载 $pkg 失败！${NC}"
+        filename="$TMP_DIR/$(basename "$pkg")"
+        info "下载：$url"
+
+        download_file "$url" "$filename" || {
+            error "下载 $pkg 失败！"
             return 1
-        fi
+        }
+
+        info "安装 $pkg..."
+        pkg_install_file "$filename" || {
+            error "安装 $pkg 失败！"
+            return 1
+        }
     done
 
-    echo -e "${GREEN}iStore 安装完成。${NC}"
+    success "iStore 安装完成。"
 }
 
 uninstall_istore() {
-    echo -e "${YELLOW}正在卸载 iStore...${NC}"
-    opkg remove luci-app-store luci-lib-taskd luci-lib-xterm taskd
-    echo -e "${GREEN}iStore 卸载完成。${NC}"
+    detect_pkg_manager || return 1
+    info "正在卸载 iStore..."
+    pkg_remove luci-app-store luci-lib-taskd luci-lib-xterm taskd
+    success "iStore 卸载完成。"
 }
 
-# ====== 安装 SFTP 服务 ======
 install_sftp() {
-    echo -e "${YELLOW}正在安装 SFTP 服务...${NC}"
-    opkg install vsftpd openssh-sftp-server
-    echo -e "${GREEN}SFTP 服务安装完成。${NC}"
+    detect_pkg_manager || return 1
+    info "正在安装 SFTP 服务..."
+    pkg_install vsftpd openssh-sftp-server
+    success "SFTP 服务安装完成。"
 }
 
 uninstall_sftp() {
-    echo -e "${YELLOW}正在卸载 SFTP 服务...${NC}"
-    opkg remove vsftpd openssh-sftp-server
-    echo -e "${GREEN}SFTP 服务卸载完成。${NC}"
+    detect_pkg_manager || return 1
+    info "正在卸载 SFTP 服务..."
+    pkg_remove vsftpd openssh-sftp-server
+    success "SFTP 服务卸载完成。"
 }
-# ====== 安装 docker 服务 ======
+
 install_docker() {
-    echo -e "${YELLOW}正在安装 Docker...${NC}"    
-    # 安装 Docker 相关软件包
-    opkg install dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn || { echo -e "${RED}Docker 安装失败！${NC}"; return 1; }
-    
-    # 注释掉 bridge-nf-call 配置
-    local config_file="/etc/sysctl.d/12-br-netfilter-ip.conf"
+    detect_pkg_manager || return 1
+    info "正在安装 Docker..."
+    pkg_install dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn || {
+        error "Docker 安装失败！"
+        return 1
+    }
+
+    config_file="/etc/sysctl.d/12-br-netfilter-ip.conf"
     if [ -f "$config_file" ]; then
-        echo -e "${YELLOW}注释掉 bridge-nf-call 配置...${NC}"
+        info "注释掉 bridge-nf-call 配置..."
         sed -i 's/^net.bridge.bridge-nf-call-ip6tables=1/# net.bridge.bridge-nf-call-ip6tables=1/g' "$config_file"
         sed -i 's/^net.bridge.bridge-nf-call-iptables=1/# net.bridge.bridge-nf-call-iptables=1/g' "$config_file"
-        echo -e "${GREEN}已成功注释 bridge-nf-call 配置${NC}"
-        
-        # 重新加载配置
         sysctl -p "$config_file" 2>/dev/null || true
+        success "已成功注释 bridge-nf-call 配置。"
     else
-        echo -e "${YELLOW}配置文件 $config_file 不存在，跳过注释步骤${NC}"
+        info "配置文件 $config_file 不存在，跳过注释步骤。"
     fi
-    
-    echo -e "${GREEN}Docker 安装成功！${NC}"
+
+    success "Docker 安装成功！"
 }
-# 卸载 Docker
+
 uninstall_docker() {
-    echo -e "${YELLOW}正在卸载 Docker...${NC}"
-    # 卸载 Docker 及相关软件包
-    opkg remove dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn || { echo -e "${RED}Docker 卸载失败！${NC}"; return 1; }
-    echo -e "${GREEN}Docker 卸载完成。${NC}"
+    detect_pkg_manager || return 1
+    info "正在卸载 Docker..."
+    pkg_remove dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn || {
+        error "Docker 卸载失败！"
+        return 1
+    }
+    success "Docker 卸载完成。"
 }
 
 show_menu() {
     while true; do
-        echo -e "${YELLOW}=================================================${NC}"
-        echo -e "${GREEN}==========欢迎使用 Feiyang OpenWrt 管理脚本=========${NC}"
-        echo -e "${YELLOW}========    脚本管理  sh /root/opt.sh   ==========${NC}"  
-        echo -e "${YELLOW}=================================================${NC}"
-        echo "1. 更新软件源"
-        echo "2. 安装 OpenClash"
-        echo "3. 安装 iStore"
-        echo "4. 卸载 OpenClash"
-        echo "5. 卸载 iStore"
-        echo "6. 安装 SFTP 服务"
-        echo "7. 卸载 SFTP 服务"
-        echo "8. 安装 openclash 必备组件"
-        echo "9. 卸载 openclash 必备组件"
-        echo "10. 安装 Docker"
-        echo "11. 卸载 Docker"
-        echo "12. 更新脚本"
-        echo "13. 删除脚本"
-        echo "0. 退出"
-        echo -e "${YELLOW}=================================================${NC}"
+        detect_pkg_manager || exit 1
+        printf "%b\n" "${YELLOW}=================================================${NC}"
+        printf "%b\n" "${GREEN}==========欢迎使用 Feiyang OpenWrt 管理脚本=========${NC}"
+        printf "%b\n" "${YELLOW}========    脚本管理  sh /root/opt.sh   ==========${NC}"
+        printf "%b\n" "${YELLOW}========    当前包管理器：${PKG_MANAGER:-unknown}                  ==========${NC}"
+        printf "%b\n" "${YELLOW}=================================================${NC}"
+        printf "%s\n" "1. 更新软件源"
+        printf "%s\n" "2. 安装 OpenClash"
+        printf "%s\n" "3. 安装 iStore"
+        printf "%s\n" "4. 卸载 OpenClash"
+        printf "%s\n" "5. 卸载 iStore"
+        printf "%s\n" "6. 安装 SFTP 服务"
+        printf "%s\n" "7. 卸载 SFTP 服务"
+        printf "%s\n" "8. 安装 OpenClash 必备组件"
+        printf "%s\n" "9. 卸载 OpenClash 必备组件（安全提示）"
+        printf "%s\n" "10. 安装 Docker"
+        printf "%s\n" "11. 卸载 Docker"
+        printf "%s\n" "12. 更新脚本"
+        printf "%s\n" "13. 删除脚本"
+        printf "%s\n" "0. 退出"
+        printf "%b\n" "${YELLOW}=================================================${NC}"
 
-        read -p "请输入选项 [0-13]: " choice
+        read_input "请输入选项 [0-13]: " choice
 
-        case $choice in
+        case "$choice" in
             1) update_feeds ;;
             2) install_openclash ;;
             3) install_istore ;;
@@ -383,23 +551,22 @@ show_menu() {
             11) uninstall_docker ;;
             12) get_script ;;
             13) delete_script ;;
-            0) echo -e "${GREEN}退出脚本${NC}"; exit 0 ;;
-            *) echo -e "${RED}无效选项，请重新输入。${NC}" ;;
+            0) success "退出脚本"; exit 0 ;;
+            *) error "无效选项，请重新输入。" ;;
         esac
 
-        read -p "任务已完成，是否继续操作？(任意键继续，N/n 退出脚本): " exit_choice
-        if [[ "$exit_choice" == "N" || "$exit_choice" == "n" ]]; then
-            echo -e "${GREEN}退出脚本${NC}"
-            exit 0
-        fi
+        read_input "任务已完成，是否继续操作？(任意键继续，N/n 退出脚本): " exit_choice
+        case "$exit_choice" in
+            N|n)
+                success "退出脚本"
+                exit 0
+                ;;
+        esac
     done
 }
 
-
-# 判断是否第一次运行并自动保存
 if [ ! -f "$LOCAL_SCRIPT_PATH" ]; then
     get_script
 fi
 
-# 调用菜单
 show_menu
