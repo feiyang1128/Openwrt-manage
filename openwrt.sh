@@ -13,7 +13,7 @@ RED='\033[0;31m'
 YELLOW='\033[0;33m'
 NC='\033[0m'
 
-PKG_MANAGER=""
+PKG_MANAGER="${PKG_MANAGER:-}"
 
 info() {
     printf "%b\n" "${YELLOW}$*${NC}"
@@ -29,13 +29,25 @@ error() {
 
 detect_pkg_manager() {
     if [ -n "$PKG_MANAGER" ]; then
-        return 0
+        case "$PKG_MANAGER" in
+            opkg|apk)
+                if command -v "$PKG_MANAGER" >/dev/null 2>&1; then
+                    return 0
+                fi
+                error "指定的包管理器不可用：$PKG_MANAGER"
+                return 1
+                ;;
+            *)
+                error "不支持的包管理器：$PKG_MANAGER，仅支持 opkg 或 apk。"
+                return 1
+                ;;
+        esac
     fi
 
-    if command -v apk >/dev/null 2>&1; then
-        PKG_MANAGER="apk"
-    elif command -v opkg >/dev/null 2>&1; then
+    if command -v opkg >/dev/null 2>&1; then
         PKG_MANAGER="opkg"
+    elif command -v apk >/dev/null 2>&1; then
+        PKG_MANAGER="apk"
     else
         error "未找到 apk 或 opkg，无法管理软件包。"
         return 1
@@ -97,6 +109,26 @@ pkg_remove() {
     esac
 }
 
+pkg_is_installed() {
+    package_name="$1"
+    detect_pkg_manager || return 1
+
+    case "$PKG_MANAGER" in
+        apk) apk info -e "$package_name" >/dev/null 2>&1 ;;
+        opkg) opkg status "$package_name" >/dev/null 2>&1 ;;
+    esac
+}
+
+pkg_remove_if_installed() {
+    package_name="$1"
+
+    if pkg_is_installed "$package_name"; then
+        pkg_remove "$package_name"
+    else
+        info "软件包未安装，跳过卸载：$package_name"
+    fi
+}
+
 download_file() {
     url="$1"
     output="$2"
@@ -132,6 +164,33 @@ proxy_url() {
     else
         printf "%s\n" "$url"
     fi
+}
+
+get_github_api() {
+    api_url="$1"
+    response=""
+
+    if [ -n "$GITHUB_PROXY" ]; then
+        proxy_api_url=$(proxy_url "$api_url")
+        response=$(download_text "$proxy_api_url" 2>/dev/null || true)
+    fi
+
+    if [ -z "$response" ] || [ "$response" = "null" ]; then
+        response=$(download_text "$api_url" 2>/dev/null || true)
+    fi
+
+    if [ -z "$response" ]; then
+        error "API 返回空响应！"
+        return 1
+    fi
+
+    if echo "$response" | jq -e 'type == "object" and has("message")' >/dev/null 2>&1; then
+        error_msg=$(echo "$response" | jq -r '.message')
+        error "GitHub API 错误: $error_msg"
+        return 1
+    fi
+
+    printf "%s\n" "$response"
 }
 
 read_input() {
@@ -219,34 +278,13 @@ get_latest_version() {
 
     ensure_jq || return 1
 
-    api_url="https://api.github.com/repos/$repo/releases"
-    response=""
+    api_url="https://api.github.com/repos/$repo/releases/latest"
 
     info "正在获取 GitHub 项目 '$repo' 的最新版本号..." >&2
 
-    if [ -n "$GITHUB_PROXY" ]; then
-        proxy_api_url=$(proxy_url "$api_url")
-        info "尝试通过代理获取版本信息..." >&2
-        response=$(download_text "$proxy_api_url" 2>/dev/null || true)
-    fi
+    response=$(get_github_api "$api_url") || return 1
 
-    if [ -z "$response" ] || [ "$response" = "null" ]; then
-        info "尝试直接访问 GitHub API..." >&2
-        response=$(download_text "$api_url" 2>/dev/null || true)
-    fi
-
-    if [ -z "$response" ]; then
-        error "API 返回空响应！"
-        return 1
-    fi
-
-    if echo "$response" | jq -e 'type == "object" and has("message")' >/dev/null 2>&1; then
-        error_msg=$(echo "$response" | jq -r '.message')
-        error "GitHub API 错误: $error_msg"
-        return 1
-    fi
-
-    latest_version=$(echo "$response" | jq -r '.[0].tag_name // "null"')
+    latest_version=$(echo "$response" | jq -r '.tag_name // "null"')
 
     if [ "$latest_version" = "null" ] || [ -z "$latest_version" ]; then
         error "获取最新版本失败！未找到有效的版本号。"
@@ -272,20 +310,7 @@ get_release_asset_url() {
     ensure_jq || return 1
 
     api_url="https://api.github.com/repos/$repo/releases/latest"
-    response=""
-
-    if [ -n "$GITHUB_PROXY" ]; then
-        proxy_api_url=$(proxy_url "$api_url")
-        response=$(download_text "$proxy_api_url" 2>/dev/null || true)
-    fi
-
-    if [ -z "$response" ] || [ "$response" = "null" ]; then
-        response=$(download_text "$api_url" 2>/dev/null || true)
-    fi
-
-    if [ -z "$response" ]; then
-        return 1
-    fi
+    response=$(get_github_api "$api_url") || return 1
 
     echo "$response" | jq -r --arg pattern "$pattern" '
         .assets[]
@@ -397,15 +422,24 @@ install_openclash() {
 uninstall_openclash() {
     detect_pkg_manager || return 1
     info "正在卸载 OpenClash..."
-    pkg_remove luci-app-openclash
-    rm -rf "/etc/openclash/"
+    pkg_remove luci-app-openclash || {
+        error "OpenClash 卸载失败！"
+        return 1
+    }
+    rm -rf "/etc/openclash/" || {
+        error "OpenClash 配置目录删除失败！"
+        return 1
+    }
     success "OpenClash 卸载完成。"
 }
 
 install_beforeopenclash() {
     detect_pkg_manager || return 1
     info "正在安装 OpenClash 必备组件..."
-    pkg_install bash iptables dnsmasq-full curl ca-bundle ipset ip-full iptables-mod-tproxy iptables-mod-extra ruby ruby-yaml kmod-tun kmod-inet-diag unzip luci-compat luci luci-base jq
+    pkg_install bash iptables dnsmasq-full curl ca-bundle ipset ip-full iptables-mod-tproxy iptables-mod-extra ruby ruby-yaml kmod-tun kmod-inet-diag unzip luci-compat luci luci-base jq || {
+        error "OpenClash 必备组件安装失败！"
+        return 1
+    }
     success "OpenClash 必备组件安装完成。"
 }
 
@@ -461,29 +495,49 @@ install_istore() {
 uninstall_istore() {
     detect_pkg_manager || return 1
     info "正在卸载 iStore..."
-    pkg_remove luci-app-store luci-lib-taskd luci-lib-xterm taskd
+    pkg_remove luci-app-store luci-lib-taskd luci-lib-xterm taskd || {
+        error "iStore 卸载失败！"
+        return 1
+    }
     success "iStore 卸载完成。"
 }
 
 install_sftp() {
     detect_pkg_manager || return 1
     info "正在安装 SFTP 服务..."
-    pkg_install vsftpd openssh-sftp-server
+    pkg_install vsftpd openssh-sftp-server || {
+        error "SFTP 服务安装失败！"
+        return 1
+    }
     success "SFTP 服务安装完成。"
 }
 
 uninstall_sftp() {
     detect_pkg_manager || return 1
     info "正在卸载 SFTP 服务..."
-    pkg_remove vsftpd openssh-sftp-server
+    pkg_remove vsftpd openssh-sftp-server || {
+        error "SFTP 服务卸载失败！"
+        return 1
+    }
     success "SFTP 服务卸载完成。"
 }
 
 install_docker() {
     detect_pkg_manager || return 1
     info "正在安装 Docker..."
-    pkg_install dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn || {
+
+    case "$PKG_MANAGER" in
+        apk)
+            docker_packages="docker dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn"
+            ;;
+        opkg)
+            docker_packages="docker dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn"
+            ;;
+    esac
+
+    pkg_install $docker_packages || {
         error "Docker 安装失败！"
+        info "如果当前软件源没有 LuCI Dockerman 相关包，可先更新软件源或手动安装对应源。"
         return 1
     }
 
@@ -498,17 +552,51 @@ install_docker() {
         info "配置文件 $config_file 不存在，跳过注释步骤。"
     fi
 
-    success "Docker 安装成功！"
+    if [ -x /etc/init.d/dockerd ]; then
+        info "正在启用并启动 Docker 服务..."
+        /etc/init.d/dockerd enable || {
+            error "Docker 开机启动设置失败！"
+            return 1
+        }
+        /etc/init.d/dockerd start || {
+            error "Docker 服务启动失败！"
+            return 1
+        }
+    else
+        error "未找到 /etc/init.d/dockerd，Docker 服务可能未正确安装。"
+        return 1
+    fi
+
+    if command -v docker >/dev/null 2>&1; then
+        if docker info >/dev/null 2>&1; then
+            success "Docker 安装并启动成功！"
+        else
+            info "Docker 命令已安装，但 daemon 暂未返回正常状态，请稍后执行 docker info 检查。"
+        fi
+    else
+        info "未找到 docker 命令，当前源可能只安装了 dockerd。"
+    fi
 }
 
 uninstall_docker() {
     detect_pkg_manager || return 1
     info "正在卸载 Docker..."
-    pkg_remove dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn || {
-        error "Docker 卸载失败！"
-        return 1
-    }
+
+    if [ -x /etc/init.d/dockerd ]; then
+        info "正在停止并禁用 Docker 服务..."
+        /etc/init.d/dockerd stop 2>/dev/null || true
+        /etc/init.d/dockerd disable 2>/dev/null || true
+    fi
+
+    for package_name in docker dockerd luci-app-dockerman luci-i18n-dockerman-zh-cn; do
+        pkg_remove_if_installed "$package_name" || {
+            error "Docker 相关软件包卸载失败：$package_name"
+            return 1
+        }
+    done
+
     success "Docker 卸载完成。"
+    info "镜像、容器和卷数据不会自动删除；如需清理，请手动检查 /opt/docker 或 /var/lib/docker。"
 }
 
 show_menu() {

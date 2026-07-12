@@ -23,3 +23,9 @@ curl -sL https://sh.feiyang.gq/openwrt.sh|sh
 ```sh
 sh /root/opt.sh
 ```
+
+如果系统里同时存在 `opkg` 和 `apk`，可以手动指定包管理器：
+
+```sh
+PKG_MANAGER=opkg sh /root/opt.sh
+```
