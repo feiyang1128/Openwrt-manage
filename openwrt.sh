@@ -130,6 +130,10 @@ pkg_remove_if_installed() {
     fi
 }
 
+curl_usable() {
+    command -v curl >/dev/null 2>&1 && curl --version >/dev/null 2>&1
+}
+
 download_file() {
     url="$1"
     output="$2"
@@ -141,11 +145,13 @@ download_file() {
         info "wget 下载失败，尝试使用 curl..."
     fi
 
-    if command -v curl >/dev/null 2>&1; then
+    if curl_usable; then
         if curl -fsL -o "$output" "$url"; then
             return 0
         fi
         info "curl 下载失败。"
+    elif command -v curl >/dev/null 2>&1; then
+        info "curl 命令不可用或依赖缺失，跳过 curl。"
     fi
 
     error "未找到可用的 wget 或 curl，无法下载文件。"
@@ -161,10 +167,12 @@ download_text() {
         fi
     fi
 
-    if command -v curl >/dev/null 2>&1; then
+    if curl_usable; then
         if curl -fsL --connect-timeout 15 "$url"; then
             return 0
         fi
+    elif command -v curl >/dev/null 2>&1; then
+        info "curl 命令不可用或依赖缺失，跳过 curl。" >&2
     fi
 
     error "未找到可用的 wget 或 curl，无法请求网络。"
@@ -351,18 +359,24 @@ get_latest_version() {
 
 get_release_asset_url() {
     repo="$1"
-    pattern="$2"
+    name_glob="$2"
 
     ensure_jq || return 1
 
     api_url="https://api.github.com/repos/$repo/releases/latest"
     response=$(get_github_api "$api_url") || return 1
 
-    echo "$response" | jq -r --arg pattern "$pattern" '
-        .assets[]
-        | select(.name | test($pattern))
-        | .browser_download_url
-    ' | head -n1
+    echo "$response" | jq -r '.assets[] | "\(.name) \(.browser_download_url)"' | while IFS= read -r asset; do
+        asset_name=${asset%% *}
+        asset_url=${asset#* }
+
+        case "$asset_name" in
+            $name_glob)
+                echo "$asset_url"
+                break
+                ;;
+        esac
+    done
 }
 
 update_feeds() {
@@ -397,11 +411,11 @@ install_openclash() {
 
     case "$PKG_MANAGER" in
         apk)
-            package_pattern="luci-app-openclash_.*_all\\.apk$"
+            package_pattern="luci-app-openclash_*_all.apk"
             package_file="$TMP_DIR/luci-app-openclash.apk"
             ;;
         *)
-            package_pattern="luci-app-openclash_.*_all\\.ipk$"
+            package_pattern="luci-app-openclash_*_all.ipk"
             package_file="$TMP_DIR/luci-app-openclash.ipk"
             ;;
     esac
