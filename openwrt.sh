@@ -227,8 +227,10 @@ ensure_interactive_input() {
 }
 
 read_menu_choice() {
+    printf "%s" "请输入选项 [0-13]: "
+
     while true; do
-        if ! read_input "请输入选项 [0-13]: " choice; then
+        if ! IFS= read -r choice; then
             error "未读取到输入，退出脚本。"
             exit 1
         fi
