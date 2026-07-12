@@ -226,6 +226,20 @@ ensure_interactive_input() {
     fi
 }
 
+read_menu_choice() {
+    while true; do
+        if ! read_input "请输入选项 [0-13]: " choice; then
+            error "未读取到输入，退出脚本。"
+            exit 1
+        fi
+
+        case "$choice" in
+            "") ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
 create_tmp_dir() {
     mkdir -p "$TMP_DIR"
     info "使用临时文件夹：$TMP_DIR"
@@ -655,10 +669,7 @@ show_menu() {
         printf "%s\n" "0. 退出"
         printf "%b\n" "${YELLOW}=================================================${NC}"
 
-        if ! read_input "请输入选项 [0-13]: " choice; then
-            error "未读取到输入，退出脚本。"
-            exit 1
-        fi
+        read_menu_choice
 
         case "$choice" in
             1) update_feeds ;;
