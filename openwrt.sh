@@ -2,6 +2,7 @@
 
 # ====== 可配置区域 ======
 REMOTE_SCRIPT_URL="https://sh.feiyang.gq/openwrt.sh"
+REMOTE_SCRIPT_FALLBACK_URL="https://raw.githubusercontent.com/feiyang1128/sh-manage/main/openwrt.sh"
 LOCAL_SCRIPT_PATH="/root/opt.sh"
 GITHUB_PROXY="https://gh-proxy.org/"
 TMP_DIR="/tmp/install_tmp"
@@ -134,26 +135,40 @@ download_file() {
     output="$2"
 
     if command -v wget >/dev/null 2>&1; then
-        wget -O "$output" "$url"
-    elif command -v curl >/dev/null 2>&1; then
-        curl -fL -o "$output" "$url"
-    else
-        error "未找到 wget 或 curl，无法下载文件。"
-        return 1
+        if wget -qO "$output" "$url"; then
+            return 0
+        fi
+        info "wget 下载失败，尝试使用 curl..."
     fi
+
+    if command -v curl >/dev/null 2>&1; then
+        if curl -fsL -o "$output" "$url"; then
+            return 0
+        fi
+        info "curl 下载失败。"
+    fi
+
+    error "未找到可用的 wget 或 curl，无法下载文件。"
+    return 1
 }
 
 download_text() {
     url="$1"
 
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsL --connect-timeout 15 "$url"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO- "$url"
-    else
-        error "未找到 wget 或 curl，无法请求网络。"
-        return 1
+    if command -v wget >/dev/null 2>&1; then
+        if wget -qO- "$url"; then
+            return 0
+        fi
     fi
+
+    if command -v curl >/dev/null 2>&1; then
+        if curl -fsL --connect-timeout 15 "$url"; then
+            return 0
+        fi
+    fi
+
+    error "未找到可用的 wget 或 curl，无法请求网络。"
+    return 1
 }
 
 proxy_url() {
@@ -217,7 +232,7 @@ trap 'exit 1' INT TERM
 
 get_script() {
     info "安装/更新脚本中..."
-    download_file "$REMOTE_SCRIPT_URL" "$LOCAL_SCRIPT_PATH" || {
+    download_file "$REMOTE_SCRIPT_URL" "$LOCAL_SCRIPT_PATH" || download_file "$REMOTE_SCRIPT_FALLBACK_URL" "$LOCAL_SCRIPT_PATH" || {
         error "脚本安装/更新失败！"
         exit 1
     }

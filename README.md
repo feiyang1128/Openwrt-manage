@@ -9,13 +9,19 @@
 在路由器上执行以下命令安装并运行：
 
 ```sh
-wget -qO- https://sh.feiyang.gq/openwrt.sh|sh
+(wget -qO- https://raw.githubusercontent.com/feiyang1128/sh-manage/main/openwrt.sh 2>/dev/null||curl -sL https://raw.githubusercontent.com/feiyang1128/sh-manage/main/openwrt.sh)|sh
 ```
 
-如果系统没有 `wget`，用这个备用命令：
+如果确认 `wget` 可用，也可以使用极简命令：
 
 ```sh
-curl -sL https://sh.feiyang.gq/openwrt.sh|sh
+wget -qO- https://raw.githubusercontent.com/feiyang1128/sh-manage/main/openwrt.sh|sh
+```
+
+如果执行后没有任何输出，可以先保存再运行，方便确认文件是否下载成功：
+
+```sh
+curl -fsL -o /root/opt.sh https://raw.githubusercontent.com/feiyang1128/sh-manage/main/openwrt.sh && sh /root/opt.sh
 ```
 
 安装后再次运行：
